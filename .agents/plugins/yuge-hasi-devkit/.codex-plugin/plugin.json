@@ -1,6 +1,6 @@
 {
   "name": "yuge-hasi-devkit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Safely operate the Yuge Hasi SteamOS game deployment CLI.",
   "author": {
     "name": "Kazuhiro Hara"

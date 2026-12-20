@@ -143,6 +143,7 @@ fn shared_deploy_uses_one_registry_from_multiple_projects() {
         project::Device {
             host: "192.168.1.2".into(),
             login: "deck".into(),
+            fingerprint: None,
         },
     );
     shared::save(&root, &registry, original.as_deref()).unwrap();
@@ -170,6 +171,7 @@ fn shared_registry_rejects_conflicting_updates_and_links() {
         project::Device {
             host: "192.168.1.2".into(),
             login: "deck".into(),
+            fingerprint: None,
         },
     );
     shared::save(&root, &registry, original.as_deref()).unwrap();
@@ -273,6 +275,7 @@ fn migrate_rejects_shared_device_name_conflicts_without_changing_project() {
         project::Device {
             host: "192.168.1.3".into(),
             login: "deck".into(),
+            fingerprint: None,
         },
     );
     shared::save(&root, &registry, original.as_deref()).unwrap();
@@ -592,4 +595,21 @@ fn deploy_cli_requires_device_and_stop_confirmation_and_reports_project_errors()
     let value: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(value["error"]["stage"], "project");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+// Legacy project devices enforce the same optional fingerprint contract as shared devices.
+#[test]
+fn legacy_fingerprints_are_validated_and_preserved() {
+    let fingerprint = format!("SHA256:{}", "A".repeat(43));
+    let text = format!("{}fingerprint = '{fingerprint}'\n", config());
+    let saved = Project::parse(&text).unwrap();
+    assert_eq!(
+        saved.devices["deck"].fingerprint.as_deref(),
+        Some(fingerprint.as_str())
+    );
+    let serialized = toml::to_string(&saved).unwrap();
+    assert_eq!(Project::parse(&serialized).unwrap().devices, saved.devices);
+    for value in ["", "SHA256:wrong"] {
+        assert!(Project::parse(&format!("{}fingerprint = '{value}'\n", config())).is_err());
+    }
 }

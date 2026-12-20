@@ -51,6 +51,9 @@ pub struct Device {
     pub host: String,
     /// SSH login on the device.
     pub login: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Verified OpenSSH SHA-256 host-key fingerprint, independent of the address.
+    pub fingerprint: Option<String>,
 }
 
 /// Validates a lowercase device name used in a registry.
@@ -110,6 +113,9 @@ impl Project {
             validate_device_name(name)?;
             validate_host(&device.host)?;
             validate_login(&device.login)?;
+            if let Some(value) = &device.fingerprint {
+                client::validate_fingerprint(value)?;
+            }
         }
         Ok(())
     }

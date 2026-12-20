@@ -1,5 +1,7 @@
 //! Command-line entry point for Devkit operations.
 
+mod output;
+
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -25,6 +27,8 @@ struct DevkitCli {
     config: Option<PathBuf>,
     #[arg(long, global = true)]
     project: Option<PathBuf>,
+    #[arg(long, global = true, value_enum, default_value = "json")]
+    output: output::Format,
     #[command(subcommand)]
     command: Action,
 }
@@ -243,6 +247,9 @@ fn main() {
     let Cli {
         command: TopLevelAction::Devkit(cli),
     } = Cli::parse();
+    if cli.output == output::Format::Jsonl {
+        run_jsonl(cli);
+    }
     let project_command = matches!(cli.command, Action::Project { .. });
     let deploy_command = matches!(cli.command, Action::Deploy { .. });
     let device_command = matches!(cli.command, Action::Device { .. });
@@ -267,6 +274,38 @@ fn main() {
                     json!({"error": {"code": "project_error", "stage": stage, "message": error.to_string()}})
                 );
             }
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+// Reject unsupported machine-mode commands before their operations can run.
+fn run_jsonl(cli: DevkitCli) -> ! {
+    let supported = matches!(
+        cli.command,
+        Action::Device {
+            action: DeviceAction::List
+        }
+    );
+    let result = output::run(
+        std::io::stdout().lock(),
+        if supported {
+            "device_list"
+        } else {
+            "unsupported"
+        },
+        || {
+            if supported {
+                run(cli)
+            } else {
+                Err(invalid("JSON Lines currently supports only device list"))
+            }
+        },
+    );
+    match result {
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
             eprintln!("Error: {error}");
             std::process::exit(1);
         }

@@ -88,6 +88,9 @@ pub fn validate(registry: &Registry) -> Result<()> {
         project::validate_device_name(name)?;
         crate::validate_host(&device.host)?;
         crate::validate_login(&device.login)?;
+        if let Some(value) = &device.fingerprint {
+            crate::client::validate_fingerprint(value)?;
+        }
     }
     Ok(())
 }
@@ -102,4 +105,48 @@ pub fn save(root: &Path, registry: &Registry, original: Option<&[u8]>) -> Result
     let content = toml::to_string_pretty(registry).map_err(|e| invalid(e.to_string()))?;
     crate::atomic_write(&root.join("devices.toml"), content.as_bytes())?;
     fs::File::open(root)?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+
+    // Old registries omit the field; configured digests survive save and reload.
+    #[test]
+    fn optional_fingerprint_round_trips_without_changing_legacy_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shared");
+        prepare(&root).unwrap();
+        let old = "[devices.deck]\nhost = '192.168.1.2'\nlogin = 'deck'\n";
+        crate::atomic_write(&root.join("devices.toml"), old.as_bytes()).unwrap();
+        let (mut registry, original) = load(&root).unwrap();
+        assert_eq!(registry.devices["deck"].fingerprint, None);
+        assert!(!toml::to_string(&registry).unwrap().contains("fingerprint"));
+        let fingerprint = format!("SHA256:{}", STANDARD_NO_PAD.encode([1u8; 32]));
+        registry.devices.get_mut("deck").unwrap().fingerprint = Some(fingerprint.clone());
+        save(&root, &registry, original.as_deref()).unwrap();
+        assert_eq!(
+            load(&root).unwrap().0.devices["deck"].fingerprint,
+            Some(fingerprint)
+        );
+    }
+
+    // Invalid user configuration fails on both read and write before replacement.
+    #[test]
+    fn rejects_invalid_fingerprints_on_load_and_save() {
+        for value in ["", "SHA256:wrong", "MD5:aa:bb"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("shared");
+            prepare(&root).unwrap();
+            let text = format!(
+                "[devices.deck]\nhost = '192.168.1.2'\nlogin = 'deck'\nfingerprint = '{value}'\n"
+            );
+            crate::atomic_write(&root.join("devices.toml"), text.as_bytes()).unwrap();
+            assert!(load(&root).is_err());
+            let registry: Registry = toml::from_str(&text).unwrap();
+            assert!(save(&root, &registry, Some(text.as_bytes())).is_err());
+            assert_eq!(fs::read_to_string(root.join("devices.toml")).unwrap(), text);
+        }
+    }
 }

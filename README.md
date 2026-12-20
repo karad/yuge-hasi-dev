@@ -1,176 +1,111 @@
 # Yuge Hasi Devkit
 
-Yuge Hasi Devkit is a macOS command-line client for transferring a game
-build to a paired SteamOS developer device and registering it with Steam. It
-uses the device's SSH and Devkit facilities; it does not install a receiver,
-server, or UI on the device.
+Install your own game from a Mac onto Steam Deck, Steam Frame, or Steam Machine,
+and register it with Steam so you can launch it on the device. Yuge Hasi uses
+SteamOS's SSH and Development Kit facilities; no extra receiver app is needed
+on the device.
 
-## Supported environment
+## What you need
 
-- Host: macOS 26 Tahoe or later on Apple Silicon.
-- Device: a SteamOS device with Developer Mode and the Development Kit pairing
-  flow available.
-- Game build: an unpacked Linux x86_64 ELF64 build for Steam Deck or Steam
-  Machine, or an Android ARM64 APK for Steam Frame (validated with PocketPop).
+| Target | Game build |
+| --- | --- |
+| Steam Deck or Steam Machine | An unpacked Linux x86_64 ELF64 build |
+| Steam Frame | An Android ARM64 APK |
 
-Steam Deck is validated with a Linux x86_64 PocketPop build, including transfer,
-Steam registration, game display, input, exit, and launch after a Deck reboot.
-Steam Frame pairing and status are validated; PocketPop APK transfer, Steam
-registration, and game display were confirmed on device, including a Mac-side
-capture. Input, exit, and launch after a headset reboot were also confirmed.
-On Steam Machine, pairing, SSH authentication, Linux x86_64 build transfer,
-Steam registration, and launch of PocketPop were confirmed, as were input,
-exit, and launch after a Machine reboot.
+You need an Apple Silicon Mac running macOS 26 Tahoe or later, a private LAN
+connection to the device, and Developer Mode with the Development Kit pairing
+screen available. The Mac needs `ssh`, `ssh-keygen`, `rsync`, `curl`, `unzip`,
+and a POSIX shell. You do not need Steam installed on the Mac.
 
-Intel Macs and macOS releases earlier than 26 are outside the supported scope.
-The CLI does not require the Steam client to be installed on the Mac.
+Intel Macs, earlier macOS releases, Linux ARM64 games, and Windows/Proton builds
+are outside the supported scope. See [compatibility and device verification](docs/compatibility.md)
+for tested workflows and limitations.
 
-## Requirements
-
-- Rust 1.91.0 or later, including `rustfmt` and `clippy` for development.
-- Standard macOS tools: `ssh`, `ssh-keygen`, `rsync`, `curl`, `unzip`, and a POSIX shell.
-- A private LAN connection between the Mac and the SteamOS device.
-
-## Installation
-
-After the first release, install it with Homebrew:
+## Install Yuge Hasi
 
 ```sh
 brew install karad/yuge-hasi
 ```
 
-Until then, build the executable from this repository:
+Homebrew builds the CLI from source and installs Rust as a build dependency.
+Run `yuge-hasi --version` to check your installed version. Fingerprint reuse and
+JSON Lines output require **0.2.0 or later**; use `brew update` and
+`brew upgrade karad/yuge-hasi` when the updated Formula is available.
 
-```sh
-cargo build --locked --release -p yuge-hasi-devkit
-install -m 755 target/release/yuge-hasi /usr/local/bin/yuge-hasi
-```
+## Install your game
 
-The release binary is `target/release/yuge-hasi`.
-
-## Codex Plugin
-
-Install the CLI first, then add the release marketplace and select **Install**
-for **Yuge Hasi Devkit** in the Codex Plugins screen:
-
-```sh
-codex plugin marketplace add karad/yuge-hasi-dev --ref v0.1.0 --sparse .agents/plugins
-```
-
-The plugin guides pairing, validation, and deployment only when those actions
-are requested. It does not include an MCP server or external service.
-
-## How pairing and SSH keys work
-
-There are two separate key pairs. The Mac keeps private key A and sends only
-public key A to the SteamOS device for client authentication. The device keeps
-private host key B; the Mac checks and records public host key B to verify the
-device it is connecting to. Neither private key is sent to the other side.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Developer
-    participant Mac
-    participant Device as SteamOS device
-    Developer->>Device: Open Pair new host
-    Mac->>Mac: Create or reuse client key pair A
-    Mac->>Device: Send public key A (pair)
-    Device-->>Developer: Show pairing request
-    Developer->>Device: Verify requester and approve
-    Note over Device: Keep private host key B on device
-    Mac->>Device: Request public host key B
-    Device-->>Mac: Return public host key B
-    Developer->>Mac: Compare with fingerprint shown on device
-    Mac->>Mac: Record public host key B
-    Mac->>Device: Start SSH connection
-    Device-->>Mac: Prove device identity with key B
-    Mac-->>Device: Prove Mac identity with key A
-    Note over Mac,Device: Neither private key is transmitted
-```
-
-The first `pair` request asks the device to register the Mac's public key but
-does not verify SSH access. After approving it on the device, check its host-key
-fingerprint locally before accepting the key on the Mac. On the tested Steam
-Machine, the host public key appeared only after the initial pairing; the
-precise time at which SteamOS generated it was not established.
-
-The Mac's client key pair and trusted device host keys are shared by all game
-projects in `~/.yuge-hasi/devkit-client-rust/`. Registered device names and
-connection details are shared in `~/.yuge-hasi/devices.toml`. Each game's
-`yuge-hasi-devkit.toml` contains only its own build and launch settings.
-
-## Quick start
+The following walkthrough uses a Linux build for Steam Deck or Steam Machine.
+For Steam Frame, complete steps 1–3 first, then use the [APK commands below](#steam-frame).
+Run project commands from your game's project directory.
 
 1. On the SteamOS device, enable Developer Mode and open **Settings → Developer
-   → Development Kit → Pair new host**.
-2. Send the pairing request from the Mac, then verify and approve it on the
-   device screen. `pairing_request_completed: true` does not mean SSH has been
-   verified:
+   → Development Kit → Pair new host**. Replace `<device-ip>` below with the
+   device's LAN IP address.
 
-```sh
-yuge-hasi devkit pair --host 192.168.1.42
-```
+2. On the Mac, send a pairing request, then verify and approve it on the device:
 
-3. After approval, use Desktop Mode on the device to find your login name and
-   its SSH host-key fingerprint. Keep the fingerprint available for comparison;
-   do not trust a value supplied only by a network scan:
+   ```sh
+   yuge-hasi devkit pair --host <device-ip>
+   ```
 
-```sh
-whoami
-ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
-```
+   `pairing_request_completed: true` means the request completed; it does not
+   confirm SSH access.
 
-4. Build a project configuration:
+3. In Desktop Mode on the device, find its SSH login and host-key fingerprint:
 
-```sh
-yuge-hasi devkit project init \
-  --title MyGame \
-  --source /path/to/build \
-  --executable MyGame.x86_64
-```
+   ```sh
+   whoami
+   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
+   ```
 
-5. Add the paired device. Compare the full fingerprint displayed on the Mac
-   with the value shown on the device, then enter the device's value. If SSH
-   authentication is rejected, follow the terminal prompts to pair again:
+   Keep the full `SHA256:` value for the next steps. Use the login returned by
+   `whoami` as `<device-login>`. Verify the fingerprint on the device itself;
+   do not trust a value supplied only by a network scan.
 
-```sh
-yuge-hasi devkit device add deck --host 192.168.1.42 --login deck
-```
+4. On the Mac, create the game configuration. Point `--source` at the complete
+   build directory and set `--executable` to the executable's path within it:
 
-List the registered device names before selecting one to remove:
+   ```sh
+   yuge-hasi devkit project init \
+     --title MyGame \
+     --source /path/to/build \
+     --executable MyGame.x86_64
+   ```
 
-```sh
-yuge-hasi devkit device list
-```
+5. Register the paired device under a name you choose, such as `deck`. Compare
+   the displayed fingerprint with the value from step 3 and enter that value.
+   If SSH authentication is rejected, follow the prompts to pair again:
 
-Remove a device from this Mac's shared registry using the listed name:
+   ```sh
+   yuge-hasi devkit device add deck --host <device-ip> --login <device-login>
+   ```
 
-```sh
-yuge-hasi devkit device remove deck
-```
+6. Check the device and build without uploading or registering the game:
 
-Removing a device clears only its local registration. It does not revoke this
-Mac's SSH authorization on the SteamOS device.
+   ```sh
+   yuge-hasi devkit status --host <device-ip> --login <device-login>
+   yuge-hasi devkit deploy --device deck --check
+   ```
 
-6. Confirm its readiness without uploading or registering the game:
+7. Stop the game on the device, then transfer the build and register it with Steam:
 
-```sh
-yuge-hasi devkit status --host 192.168.1.42 --login deck
-yuge-hasi devkit deploy --device deck --check
-```
+   ```sh
+   yuge-hasi devkit deploy --device deck --game-stopped
+   ```
 
-7. Stop the game on the SteamOS device, then deploy and register the build:
+   Open Steam on the device and launch the registered game to verify it works.
+   For later updates, rebuild your game, stop it on the device, and run the
+   same `deploy` command again.
 
-```sh
-yuge-hasi devkit deploy --device deck --game-stopped
-```
+The tool does not detect whether the game is running: `--game-stopped` records
+your confirmation. Deployments do not delete files omitted from later builds,
+provide rollback, or coordinate simultaneous updates from multiple Macs.
 
-Use `yuge-hasi devkit --help` for the complete command reference.
+### Steam Frame
 
-For a Steam Frame APK, use a separate project file so the Deck build settings
-are preserved. The APK filename is inferred; Android launch arguments are not
-supported by this workflow:
+After pairing and checking the device's fingerprint as described above, use a
+separate project file for the APK. The executable filename is inferred from the
+APK; Android launch arguments are not supported by this workflow.
 
 ```sh
 yuge-hasi devkit --project /path/to/frame-project.toml project init \
@@ -178,62 +113,64 @@ yuge-hasi devkit --project /path/to/frame-project.toml project init \
   --source /path/to/MyGame.apk \
   --runtime android
 yuge-hasi devkit --project /path/to/frame-project.toml device add frame \
-  --host DEVICE_LAN_IP --login DEVICE_LOGIN
+  --host <device-ip> --login <device-login>
 yuge-hasi devkit --project /path/to/frame-project.toml deploy --device frame --check
 ```
 
-After verifying the selected project and device and stopping the game, run
-`deploy --device frame --game-stopped` with the same `--project` option. The
-check does not upload anything. Device launch still needs manual verification.
-
-If an existing project file uses `schema_version = 1`, migrate it before using
-the shared settings:
+After the check succeeds and you have stopped the game on the device:
 
 ```sh
-yuge-hasi devkit --project /path/to/yuge-hasi-devkit.toml project migrate
+yuge-hasi devkit --project /path/to/frame-project.toml deploy --device frame --game-stopped
 ```
 
-Migration copies the existing client key pair and trusted host keys into the
-shared directory, imports its device names, and updates the project file to
-schema version 2. It leaves the old credentials in place as a backup. Run the
-command for each old project file. A conflicting device name, host key, or
-client identity stops migration without replacing the shared identity; resolve
-the conflict explicitly before retrying. New projects use shared settings from
-the start. `--config` remains an explicit override only for standalone
-`init`, `pair`, `trust-host`, `status`, and `upload` commands.
+Launch it from Steam on the device and verify the result. Steam Frame support
+has been tested with PocketPop; other Android titles have not been validated.
 
-## Security notes
+## Manage registered devices
 
-- Verify the SSH host-key fingerprint against the value shown on the SteamOS
-  device before trusting it. The CLI rejects untrusted and changed host keys.
-- Pairing approval happens on the SteamOS device. Never treat a network response
-  as a substitute for the on-device confirmation.
-- Keep `~/.yuge-hasi/` private. It contains device connection details and SSH
-  credentials. The CLI creates it with owner-only permissions.
-- Deployment changes game files and Steam registration on the selected device.
-  Verify the target device and stop the game before using `deploy`.
+From a configured game project, list registered devices or remove a local
+registration:
 
-## Limitations
+```sh
+yuge-hasi devkit device list
+yuge-hasi devkit device remove deck
+```
 
-- Linux x86_64 and Android ARM64 APK workflows are implemented. Steam Frame
-  support for the initial release is limited to Android ARM64 APKs. Linux ARM64
-  and Windows/Proton builds are outside the initial scope and are not supported.
-- Steam Frame APK transfer, Steam registration, and game display have been
-  validated with PocketPop, along with input, exit, and launch after a headset
-  reboot. Other Android titles have not been validated.
-- The tool does not detect whether a game is running; `--game-stopped` records
-  your confirmation.
-- It does not remove files omitted from a later build, provide rollback, or
-  coordinate concurrent updates from multiple Macs.
+Both commands already exist in **0.1.0**. The list contains device names, hosts,
+and SSH logins; it does not currently display fingerprints. Removing a device
+only clears its local registration and does not revoke the Mac's authorization
+on the SteamOS device.
 
-## License
+Devices are shared between new game projects in `~/.yuge-hasi/devices.toml`.
+Keep `~/.yuge-hasi/` private because it also contains SSH credentials. See
+[device settings](docs/device-settings.md) for storage locations and migrating
+older project files. Use `yuge-hasi devkit --help` for the command reference.
 
-This project is licensed under the [MIT License](LICENSE). See [NOTICE](NOTICE)
-and [the Valve protocol notice](crates/devkit/VALVE-NOTICE) for third-party
-attribution.
+## New in 0.2.0
 
-## Trademark and affiliation notice
+- **Remember verified device fingerprints.** After manual verification and
+  successful SSH authentication, `device add` saves the fingerprint in TOML.
+  When a device's IP changes, registering the same name and login at its new
+  address reuses that fingerprint. A matching key skips fingerprint re-entry;
+  SSH authentication still runs, and the saved address changes only after it
+  succeeds. A different key stops registration. Existing settings without a
+  fingerprint remain supported. See [fingerprint settings](docs/device-settings.md#remember-a-devices-ssh-fingerprint-020).
+- **JSON Lines output for the existing device list.** Integrations can request
+  structured start, success, and error events with `device list --output jsonl`.
+  Ordinary JSON output remains the default. See [CLI output](docs/cli-output.md)
+  for the output contract and its current scope.
 
-Steam, SteamOS, Steam Deck, and Valve are trademarks or registered trademarks
-of Valve Corporation. Yuge Hasi Devkit is an independent project and is not
-affiliated with or endorsed by Valve Corporation.
+There is no generic `device update` command yet. Fingerprint settings are checked
+by `device add`; after manually changing them, run `device add` again before
+deploying. Other SSH operations still require the pinned host key.
+
+## More documentation
+
+- [All documentation](docs/README.md)
+- [Pairing and SSH keys](docs/pairing.md)
+- [Optional Codex Plugin](docs/codex-plugin.md)
+- [Building from source and contributing](docs/contributing.md)
+- [Release and Homebrew publication guide](docs/releasing.md)
+- [Changelog](CHANGELOG.md)
+- [Security reporting](docs/security.md)
+- [License](LICENSE), [third-party notices](NOTICE), and [trademark notice](NOTICE)

@@ -190,6 +190,41 @@ fn pinned(auth: &Path, host: &str) -> Result<bool> {
     }
 }
 
+// Address changes are trusted only through an explicitly verified device identity.
+fn verify_host(
+    auth: &Path,
+    name: &str,
+    host: &str,
+    login: &str,
+    configured: Option<&str>,
+    interaction: &mut dyn Interaction,
+    backend: &dyn Backend,
+) -> Result<Option<String>> {
+    if configured.is_none() && pinned(auth, host).map_err(|e| at("trust", "host_key_error", e))? {
+        return Ok(None);
+    }
+    let key = backend
+        .scan(host)
+        .map_err(|e| at("trust", "host_key_error", e))?;
+    let actual = client::fingerprint(&key).map_err(|e| at("trust", "host_key_error", e))?;
+    let expected = match configured {
+        Some(value) => value.to_string(),
+        None => interaction.read(&format!("Device: {name} ({login}@{host})\nScanned fingerprint: {actual}\nOn the device, run whoami and ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256. Verify the login is {login}.\nEnter the full SHA256 fingerprint shown on the device (empty to cancel): "))
+            .map_err(|e| at("interaction", "input_canceled", e))?,
+    };
+    if expected != actual {
+        return Err(at(
+            "trust",
+            "fingerprint_mismatch",
+            invalid("Fingerprint does not match the configured or device-verified value"),
+        ));
+    }
+    backend
+        .trust(auth, host, &key, &expected)
+        .map_err(|e| at("trust", "host_key_error", e))?;
+    Ok(Some(expected))
+}
+
 /// Registers a device using project or shared settings.
 pub fn add(
     path: &Path,
@@ -329,14 +364,15 @@ pub fn add_in(
     } else {
         &saved.devices
     };
-    let device = Device {
+    let existing = devices.get(name);
+    let mut device = Device {
         host: host.into(),
         login: login.into(),
+        fingerprint: existing.and_then(|device| device.fingerprint.clone()),
     };
-    if devices
-        .get(name)
-        .is_some_and(|existing| existing != &device)
-    {
+    if existing.is_some_and(|saved| {
+        saved.login != login || (saved.host != host && saved.fingerprint.is_none())
+    }) {
         return Err(at(
             "device",
             "device_conflict",
@@ -354,26 +390,15 @@ pub fn add_in(
     backend
         .initialize(&auth)
         .map_err(|e| at("auth", "auth_error", e))?;
-    // First use requires an out-of-band fingerprint check before SSH trusts this host.
-    if !pinned(&auth, host).map_err(|e| at("trust", "host_key_error", e))? {
-        let key = backend
-            .scan(host)
-            .map_err(|e| at("trust", "host_key_error", e))?;
-        let fingerprint =
-            client::fingerprint(&key).map_err(|e| at("trust", "host_key_error", e))?;
-        let expected = interaction.read(&format!("Device: {name} ({login}@{host})\nScanned fingerprint: {fingerprint}\nOn the device, run whoami and ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256. Verify the login is {login}.\nEnter the full SHA256 fingerprint shown on the device (empty to cancel): "))
-            .map_err(|e| at("interaction", "input_canceled", e))?;
-        if expected != fingerprint {
-            return Err(at(
-                "trust",
-                "fingerprint_mismatch",
-                invalid("Fingerprint does not match the value verified on the device"),
-            ));
-        }
-        backend
-            .trust(&auth, host, &key, &expected)
-            .map_err(|e| at("trust", "host_key_error", e))?;
-    }
+    device.fingerprint = verify_host(
+        &auth,
+        name,
+        host,
+        login,
+        device.fingerprint.as_deref(),
+        interaction,
+        backend,
+    )?;
     let mut paired = false;
     // Request pairing only after SSH explicitly rejects the client's public key.
     if backend

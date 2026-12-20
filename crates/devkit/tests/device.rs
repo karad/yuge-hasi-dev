@@ -1,3 +1,6 @@
+#[path = "device/fingerprint.rs"]
+mod fingerprint;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     cell::RefCell,
@@ -171,6 +174,7 @@ fn list_and_remove_manage_legacy_project_devices_by_name() {
         project::Device {
             host: HOST.into(),
             login: "deck".into(),
+            fingerprint: None,
         },
     );
     project::save_existing(&path, &saved, &original).unwrap();
@@ -203,6 +207,7 @@ fn list_and_remove_manage_shared_devices_without_rewriting_the_project() {
         project::Device {
             host: HOST.into(),
             login: "deck".into(),
+            fingerprint: None,
         },
     );
     shared::save(&root, &registry, original.as_deref()).unwrap();
@@ -244,7 +249,10 @@ fn trusted_authenticated_device_is_reused_without_prompts_or_rewriting_project()
     assert_eq!(result["reused"], true);
     assert_eq!(result["paired"], false);
     assert_eq!(prompts.count, 0);
-    assert_eq!(*fake.calls.borrow(), ["init", "authenticate"]);
+    assert_eq!(
+        *fake.calls.borrow(),
+        ["init", "scan", "trust", "authenticate"]
+    );
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(
         fs::read(dir.path().join("auth/known_hosts")).unwrap(),
@@ -341,6 +349,7 @@ fn nonterminal_conflict_and_project_lock_fail_before_auth_changes() {
         project::Device {
             host: "192.168.1.3".into(),
             login: "deck".into(),
+            fingerprint: None,
         },
     );
     let bytes = fs::read(&path).unwrap();
@@ -494,7 +503,7 @@ fn shared_registration_is_available_across_projects_without_rewriting_them() {
         &second,
         "deck",
         "192.168.1.3",
-        "deck",
+        "other",
         &mut Prompts::new(&[]),
         &Fake::new(vec![]),
         Some(&root),
