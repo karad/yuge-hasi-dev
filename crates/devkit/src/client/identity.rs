@@ -149,6 +149,21 @@ pub fn fingerprint(key: &str) -> Result<String> {
     ))
 }
 
+/// Validates a canonical OpenSSH SHA-256 fingerprint without padding.
+pub fn validate_fingerprint(value: &str) -> Result<()> {
+    let encoded = value
+        .strip_prefix("SHA256:")
+        .ok_or_else(|| invalid("Expected a full OpenSSH SHA256 fingerprint"))?;
+    let encoding = base64::engine::general_purpose::STANDARD_NO_PAD;
+    let bytes = encoding
+        .decode(encoded)
+        .map_err(|_| invalid("Invalid SHA256 fingerprint encoding"))?;
+    if bytes.len() != 32 || encoding.encode(&bytes) != encoded {
+        return Err(invalid("Expected a canonical 32-byte SHA256 fingerprint"));
+    }
+    Ok(())
+}
+
 /// Pins a host key after confirming the fingerprint supplied by the operator.
 pub fn trust(config: &Path, host: &str, key_file: &Path, expected: &str) -> Result<Value> {
     validate_host(host)?;
@@ -275,6 +290,33 @@ mod tests {
             br#"{"error": "denied"}"#.as_slice(),
         ] {
             assert!(device_rejected_pairing(output));
+        }
+    }
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::*;
+
+    // Accept only the complete canonical OpenSSH digest, never a prefix or padding.
+    #[test]
+    fn validates_canonical_sha256_fingerprints() {
+        let digest = base64::engine::general_purpose::STANDARD_NO_PAD.encode([7u8; 32]);
+        assert!(validate_fingerprint(&format!("SHA256:{digest}")).is_ok());
+        let noncanonical = format!("{}d", &digest[..42]);
+        for value in [
+            String::new(),
+            digest.clone(),
+            format!("sha256:{digest}"),
+            format!("SHA256:{digest}="),
+            format!(" SHA256:{digest}"),
+            format!("SHA256:{digest}\n"),
+            "SHA256:short".into(),
+            format!("SHA256:{}", "A".repeat(42)),
+            format!("SHA256:{}", "A".repeat(44)),
+            format!("SHA256:{noncanonical}"),
+        ] {
+            assert!(validate_fingerprint(&value).is_err(), "Accepted {value:?}");
         }
     }
 }
